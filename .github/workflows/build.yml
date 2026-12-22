@@ -34,6 +34,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
       IDF_CCACHE_ENABLE: '1'
       FLASH_FREQ: ${{ matrix.flash_freq }}
       EXAMPLE_DIR: examples/openthread/ot_rcp
