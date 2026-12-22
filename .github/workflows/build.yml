@@ -26,25 +26,31 @@ jobs:
             install_target: esp32c5
             chip: esp32c5
             flash_freq: 80m
-            xiao_external_antenna: false
+            xiao_antenna: none
           - firmware: generic-esp32c6.bin
             target: esp32c6
             install_target: esp32c6
             chip: esp32c6
             flash_freq: 80m
-            xiao_external_antenna: false
+            xiao_antenna: none
           - firmware: generic-esp32h2.bin
             target: esp32h2
             install_target: esp32h2
             chip: esp32h2
             flash_freq: 48m
-            xiao_external_antenna: false
+            xiao_antenna: none
           - firmware: xiao-esp32c6-external-antenna.bin
             target: esp32c6
             install_target: esp32c6
             chip: esp32c6
             flash_freq: 80m
-            xiao_external_antenna: true
+            xiao_antenna: external
+          - firmware: xiao-esp32c6-internal-antenna.bin
+            target: esp32c6
+            install_target: esp32c6
+            chip: esp32c6
+            flash_freq: 80m
+            xiao_antenna: internal
     env:
       IDF_REF: v6.0.1
       IDF_TOOLS_PATH: ${{ github.workspace }}/.espressif
@@ -89,20 +95,25 @@ jobs:
           git apply --check ../patches/0001-openthread-usb-uart-retry-send.patch
           git apply ../patches/0001-openthread-usb-uart-retry-send.patch
 
-      - name: Configure XIAO ESP32-C6 external antenna
-        if: ${{ matrix.xiao_external_antenna }}
+      - name: Configure XIAO ESP32-C6 antenna
+        if: ${{ matrix.xiao_antenna != 'none' }}
+        env:
+          XIAO_ANTENNA: ${{ matrix.xiao_antenna }}
         shell: bash
         run: |
           python - <<'PY'
+          import os
           from pathlib import Path
 
           path = Path('esp-idf/examples/openthread/ot_rcp/main/esp_ot_rcp.c')
           text = path.read_text()
           text = text.replace('#include "esp_vfs_eventfd.h"\n', '#include "esp_vfs_eventfd.h"\n#include "driver/gpio.h"\n#include "freertos/FreeRTOS.h"\n#include "freertos/task.h"\n')
           marker = '#define TAG "ot_esp_rcp"\n'
-          helper = '''#define TAG "ot_esp_rcp"\n\nstatic void xiao_select_external_antenna(void)\n{\n    gpio_set_direction(GPIO_NUM_3, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_3, 0);\n    vTaskDelay(pdMS_TO_TICKS(100));\n    gpio_set_direction(GPIO_NUM_14, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_14, 1);\n}\n'''
+          helper = '''#define TAG "ot_esp_rcp"\n\nstatic void xiao_select_antenna(void)\n{\n    gpio_set_direction(GPIO_NUM_3, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_3, 0);\n    vTaskDelay(pdMS_TO_TICKS(100));\n    gpio_set_direction(GPIO_NUM_14, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_14, 1);\n}\n'''
+          if os.environ['XIAO_ANTENNA'] == 'internal':
+              helper = helper.replace('GPIO_NUM_14, 1', 'GPIO_NUM_14, 0')
           text = text.replace(marker, helper)
-          text = text.replace('void app_main(void)\n{\n', 'void app_main(void)\n{\n    xiao_select_external_antenna();\n\n')
+          text = text.replace('void app_main(void)\n{\n', 'void app_main(void)\n{\n    xiao_select_antenna();\n\n')
           path.write_text(text)
           PY
 
