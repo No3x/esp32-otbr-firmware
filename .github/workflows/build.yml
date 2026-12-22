@@ -3,7 +3,7 @@ name: Build ESP32 OpenThread RCP firmware
 on:
   workflow_dispatch:
   push:
-    branches: [ main, perf-build-by-chip ]
+    branches: [ main ]
     tags:
       - 'v*'
   pull_request:
