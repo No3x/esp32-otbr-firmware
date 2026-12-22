@@ -14,51 +14,29 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.firmware }}
+    name: Build ${{ matrix.target }} variants
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
         include:
-          - firmware: generic-esp32c5.bin
-            target: esp32c5
-            install_target: esp32c5
-            chip: esp32c5
+          - target: esp32c5
             flash_freq: 80m
-            xiao_antenna: none
-          - firmware: generic-esp32c6.bin
-            target: esp32c6
-            install_target: esp32c6
-            chip: esp32c6
+          - target: esp32c6
             flash_freq: 80m
-            xiao_antenna: none
-          - firmware: generic-esp32h2.bin
-            target: esp32h2
-            install_target: esp32h2
-            chip: esp32h2
+          - target: esp32h2
             flash_freq: 48m
-            xiao_antenna: none
-          - firmware: xiao-esp32c6-external-antenna.bin
-            target: esp32c6
-            install_target: esp32c6
-            chip: esp32c6
-            flash_freq: 80m
-            xiao_antenna: external
-          - firmware: xiao-esp32c6-internal-antenna.bin
-            target: esp32c6
-            install_target: esp32c6
-            chip: esp32c6
-            flash_freq: 80m
-            xiao_antenna: internal
     env:
       IDF_REF: v6.0.1
       IDF_TOOLS_PATH: ${{ github.workspace }}/.espressif
       TARGET: ${{ matrix.target }}
-      INSTALL_TARGET: ${{ matrix.install_target }}
-      CHIP: ${{ matrix.chip }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
+      IDF_CCACHE_ENABLE: '1'
       FLASH_FREQ: ${{ matrix.flash_freq }}
-      FIRMWARE: ${{ matrix.firmware }}
       EXAMPLE_DIR: examples/openthread/ot_rcp
 
     steps:
@@ -95,37 +73,33 @@ jobs:
           git apply --check ../patches/0001-openthread-usb-uart-retry-send.patch
           git apply ../patches/0001-openthread-usb-uart-retry-send.patch
 
-      - name: Configure XIAO ESP32-C6 antenna
-        if: ${{ matrix.xiao_antenna != 'none' }}
-        env:
-          XIAO_ANTENNA: ${{ matrix.xiao_antenna }}
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
+      - name: Cache compiler results
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ env.IDF_REF }}-${{ env.TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ env.IDF_REF }}-${{ env.TARGET }}-
 
-          path = Path('esp-idf/examples/openthread/ot_rcp/main/esp_ot_rcp.c')
-          text = path.read_text()
-          text = text.replace('#include "esp_vfs_eventfd.h"\n', '#include "esp_vfs_eventfd.h"\n#include "driver/gpio.h"\n#include "freertos/FreeRTOS.h"\n#include "freertos/task.h"\n')
-          marker = '#define TAG "ot_esp_rcp"\n'
-          helper = '''#define TAG "ot_esp_rcp"\n\nstatic void xiao_select_antenna(void)\n{\n    gpio_set_direction(GPIO_NUM_3, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_3, 0);\n    vTaskDelay(pdMS_TO_TICKS(100));\n    gpio_set_direction(GPIO_NUM_14, GPIO_MODE_OUTPUT);\n    gpio_set_level(GPIO_NUM_14, 1);\n}\n'''
-          if os.environ['XIAO_ANTENNA'] == 'internal':
-              helper = helper.replace('GPIO_NUM_14, 1', 'GPIO_NUM_14, 0')
-          text = text.replace(marker, helper)
-          text = text.replace('void app_main(void)\n{\n', 'void app_main(void)\n{\n    xiao_select_antenna();\n\n')
-          path.write_text(text)
-          PY
+      - name: Install ccache
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ccache
+          fi
+          ccache --zero-stats
 
       - name: Install ESP-IDF tools
         run: |
           cd esp-idf
-          ./install.sh "$INSTALL_TARGET"
+          ./install.sh "$TARGET"
 
-      - name: Build USB ot_rcp
+      - name: Build variants incrementally
         shell: bash
         run: |
+          set -eo pipefail
           source esp-idf/export.sh
+          set -u
           cd "esp-idf/$EXAMPLE_DIR"
 
           export LC_ALL=C.UTF-8
@@ -135,45 +109,77 @@ jobs:
           CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y
           EOF_CONFIG
 
+          cat > "$RUNNER_TEMP/configure-xiao.py" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path("main/esp_ot_rcp.c")
+          text = path.read_text()
+          level = {"internal": 0, "external": 1}[sys.argv[1]]
+          include = '#include "esp_vfs_eventfd.h"\n'
+          marker = '#define TAG "ot_esp_rcp"\n'
+          entry = 'void app_main(void)\n{\n'
+          for needle in (include, marker, entry):
+              if text.count(needle) != 1:
+                  raise RuntimeError(f"Expected one insertion point: {needle!r}")
+          text = text.replace(include, include + '#include "driver/gpio.h"\n#include "freertos/FreeRTOS.h"\n#include "freertos/task.h"\n')
+          helper = (
+              "\nstatic void xiao_select_antenna(void)\n{\n"
+              "    gpio_set_direction(GPIO_NUM_3, GPIO_MODE_OUTPUT);\n"
+              "    gpio_set_level(GPIO_NUM_3, 0);\n"
+              "    vTaskDelay(pdMS_TO_TICKS(100));\n"
+              "    gpio_set_direction(GPIO_NUM_14, GPIO_MODE_OUTPUT);\n"
+              f"    gpio_set_level(GPIO_NUM_14, {level});\n"
+              "}\n"
+          )
+          text = text.replace(marker, marker + helper)
+          text = text.replace(entry, entry + "    xiao_select_antenna();\n\n")
+          path.write_text(text)
+          PY
+
           idf.py set-target "$TARGET"
-          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_rcp" build
+          cp main/esp_ot_rcp.c "$RUNNER_TEMP/esp_ot_rcp.base.c"
+          variants=(generic)
+          if [[ "$TARGET" == esp32c6 ]]; then
+            variants+=(internal external)
+          fi
 
-          grep -n 'OPENTHREAD_RCP' sdkconfig
-          grep -n '^CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y' sdkconfig
+          for variant in "${variants[@]}"; do
+            cp "$RUNNER_TEMP/esp_ot_rcp.base.c" main/esp_ot_rcp.c
+            if [[ "$variant" == generic ]]; then
+              firmware="generic-$TARGET.bin"
+            else
+              python "$RUNNER_TEMP/configure-xiao.py" "$variant"
+              firmware="xiao-esp32c6-$variant-antenna.bin"
+            fi
 
-      - name: Create merged image
-        shell: bash
-        run: |
-          source esp-idf/export.sh
+            echo "Building $firmware"
+            build_started=$(date +%s)
+            idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_rcp" build
+            echo "Build time for $firmware: $(($(date +%s) - build_started)) seconds"
+            grep -n '^CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y' sdkconfig
 
-          BUILD_DIR="esp-idf/$EXAMPLE_DIR/build"
-          cd "$BUILD_DIR"
-
-          python -m esptool --chip "$CHIP" merge-bin \
-            --flash-mode dio \
-            --flash-size 2MB \
-            --flash-freq "$FLASH_FREQ" \
-            --output result.bin \
-            0x0 bootloader/bootloader.bin \
-            0x8000 partition_table/partition-table.bin \
-            0x10000 esp_ot_rcp.bin
-
-      - name: Collect firmware artifacts
-        shell: bash
-        run: |
-          BUILD_DIR="esp-idf/$EXAMPLE_DIR/build"
-          mkdir -p artifacts
-          cp "$BUILD_DIR/result.bin" "artifacts/$FIRMWARE"
-          cp "$BUILD_DIR/esp_ot_rcp.bin" artifacts/
-          md5sum "$BUILD_DIR/esp_ot_rcp.bin" | awk '{print $1}' > "artifacts/esp_ot_rcp.bin.md5"
-          cp "$BUILD_DIR/bootloader/bootloader.bin" artifacts/
-          cp "$BUILD_DIR/partition_table/partition-table.bin" artifacts/
-          cp idf-commit.txt artifacts/
+            artifact_dir="$GITHUB_WORKSPACE/artifacts/$firmware"
+            mkdir -p "$artifact_dir"
+            (
+              cd build
+              python -m esptool --chip "$TARGET" merge-bin \
+                --flash-mode dio --flash-size 2MB --flash-freq "$FLASH_FREQ" \
+                --output "$artifact_dir/$firmware" \
+                0x0 bootloader/bootloader.bin \
+                0x8000 partition_table/partition-table.bin \
+                0x10000 esp_ot_rcp.bin
+            )
+            cp build/esp_ot_rcp.bin build/bootloader/bootloader.bin build/partition_table/partition-table.bin "$artifact_dir/"
+            md5sum build/esp_ot_rcp.bin | awk '{print $1}' > "$artifact_dir/esp_ot_rcp.bin.md5"
+            cp "$GITHUB_WORKSPACE/idf-commit.txt" "$artifact_dir/"
+          done
+          ccache --show-stats
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.firmware }}
+          name: build-${{ matrix.target }}
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
