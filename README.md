@@ -12,6 +12,9 @@ GitHub Actions builds the ESP-IDF `examples/openthread/ot_rcp` example as a matr
 - `generic-esp32c6.bin`
 - `generic-esp32h2.bin`
 - `xiao-esp32c6-external-antenna.bin`
+- `xiao-esp32c6-internal-antenna.bin`
+
+For XIAO ESP32-C6, both antenna builds enable the RF switch with GPIO3 LOW. The internal build sets GPIO14 LOW for the ceramic antenna, and the external build sets GPIO14 HIGH for the U.FL connector. The generic build leaves these pins unconfigured.
 
 Each artifact also includes the component images used to make the merged binary:
 
