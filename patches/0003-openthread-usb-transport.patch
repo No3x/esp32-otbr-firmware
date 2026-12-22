@@ -1,0 +1,55 @@
+diff --git a/components/openthread/src/port/esp_openthread_uart.c b/components/openthread/src/port/esp_openthread_uart.c
+--- a/components/openthread/src/port/esp_openthread_uart.c
++++ b/components/openthread/src/port/esp_openthread_uart.c
+@@ -25,6 +25,7 @@
+ #include "utils/uart.h"
+ #include "driver/usb_serial_jtag_vfs.h"
+ #include "driver/usb_serial_jtag.h"
++#include "freertos/FreeRTOS.h"
+ #if CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG
+ #include "hal/usb_serial_jtag_ll.h"
+ #endif
+@@ -52,11 +53,13 @@ otError otPlatUartFlush(void)
+ 
+ otError otPlatUartSend(const uint8_t *buf, uint16_t buf_length)
+ {
+-    int rval = write(s_uart_fd, buf, buf_length);
+-
+-    // DIG-727
++    // Queue the complete Spinel frame directly into the USB driver.
++    // The console VFS can report success after dropping individual bytes.
+ #if CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG
++    int rval = usb_serial_jtag_write_bytes(buf, buf_length, pdMS_TO_TICKS(50));
+     usb_serial_jtag_ll_txfifo_flush();
++#else
++    int rval = write(s_uart_fd, buf, buf_length);
+ #endif
+ 
+     if (rval != (int)buf_length) {
+@@ -154,7 +157,12 @@ esp_err_t esp_openthread_host_rcp_usb_init(const esp_openthread_platform_config_
+     usb_serial_jtag_vfs_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
+     usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
+ 
+-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install((usb_serial_jtag_driver_config_t *)&config->host_config.host_usb_config));
++    // The default 256-byte TX ring can be too small for an encoded Spinel chunk.
++    usb_serial_jtag_driver_config_t usb_config = config->host_config.host_usb_config;
++    if (usb_config.tx_buffer_size < 2048) {
++        usb_config.tx_buffer_size = 2048;
++    }
++    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_config));
+     ESP_ERROR_CHECK(usb_serial_jtag_vfs_register());
+     usb_serial_jtag_vfs_use_driver();
+ 
+@@ -194,6 +202,12 @@ esp_err_t esp_openthread_uart_process(otInstance *instance, const esp_openthread
+         otPlatUartReceived(s_uart_buffer, (uint16_t)rval);
+ #endif
+     } else if (rval < 0) {
++#if CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG
++        if (errno == EIO) {
++            // A detached USB host can produce EIO until it reconnects.
++            return ESP_OK;
++        }
++#endif
+         if (errno != EAGAIN) {
+             ESP_LOGW(OT_PLAT_LOG_TAG, "read uart failed: %d", errno);
+             return ESP_FAIL;
