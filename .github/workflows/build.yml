@@ -153,7 +153,9 @@ jobs:
             fi
 
             echo "Building $firmware"
+            build_started=$(date +%s)
             idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_rcp" build
+            echo "Build time for $firmware: $(($(date +%s) - build_started)) seconds"
             grep -n '^CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y' sdkconfig
 
             artifact_dir="$GITHUB_WORKSPACE/artifacts/$firmware"
