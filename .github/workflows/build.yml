@@ -3,7 +3,7 @@ name: Build ESP32 OpenThread RCP firmware
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, experiment-usb-rcp-stability ]
     tags:
       - 'v*'
   pull_request:
@@ -67,11 +67,13 @@ jobs:
           git submodule update --init --recursive --depth 1
           git rev-parse HEAD > ../idf-commit.txt
 
-      - name: Apply USB UART retry patch
+      - name: Apply experimental USB RCP patches
         run: |
           cd esp-idf
-          git apply --check ../patches/0001-openthread-usb-uart-retry-send.patch
-          git apply ../patches/0001-openthread-usb-uart-retry-send.patch
+          git apply --check ../patches/0002-esp-idf-usb-connection-monitor.patch
+          git apply ../patches/0002-esp-idf-usb-connection-monitor.patch
+          git apply --check ../patches/0003-openthread-usb-transport.patch
+          git apply ../patches/0003-openthread-usb-transport.patch
 
       - name: Cache compiler results
         uses: actions/cache@v6
